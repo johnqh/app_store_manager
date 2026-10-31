@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useApp } from '../App';
 import { api } from '../api';
-import { DEVICE_DEFAULTS, DEVICE_FIELDS, DEVICE_GROUPS, EMPTY_HOST_OPTIONS, OS_LABEL, PLATFORM_HEAD, PLATFORM_ORDER, STANDARD_DEVICES, deviceFieldOptions, recomputePlatforms } from '../lib';
+import { DEVICE_DEFAULTS, DEVICE_FIELDS, DEVICE_GROUPS, EMPTY_HOST_OPTIONS, OS_LABEL, PLATFORM_HEAD, PLATFORM_ORDER, STANDARD_DEVICES, deviceFieldOptions, recomputePlatforms, storeResolutionOptions } from '../lib';
 import type { HostDeviceOptions, OS } from '../types';
 import { Badge, Button, Card, ComboField, Input, PageHeader, SectionTitle, useToast } from '../ui';
 
@@ -173,10 +173,11 @@ export function Devices() {
                             if (v) dr[plat][i].fields[fk] = v;
                             else delete dr[plat][i].fields[fk];
                           });
-                        // For store_resolution, offer the real size of this device's
-                        // composed image as the first (recommended) choice.
+                        // store_resolution options are specific to this device
+                        // (its display size in both orientations), with the real
+                        // size of its composed image offered first when one exists.
                         const composed = fk === 'store_resolution' ? project.storeResolutions[d.key] : undefined;
-                        const base = deviceFieldOptions(plat, fk, host);
+                        const base = fk === 'store_resolution' ? storeResolutionOptions(plat, d.fields.resolution) : deviceFieldOptions(plat, fk, host);
                         const options = composed && !base.includes(composed) ? [composed, ...base] : base;
                         return (
                           <label key={fk} className="block">

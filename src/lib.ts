@@ -38,9 +38,15 @@ export const DEVICE_GROUPS: { label: string; platforms: OS[] }[] = [
 ];
 
 // Devices a platform always shows, scaffolded with defaults when absent from
-// screens.json, so the App Store's required iPhone slots are there by default:
-// the 6.9" phone (iPhone with Dynamic Island) and iPhone Duo. An existing entry
-// with the same key is kept as-is and never overwritten.
+// screens.json, so the App Store's required iPhone slots are there by default.
+// Pixel sizes follow Apple's screenshot specifications:
+//   https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/
+//   - iphone_6_9: 6.9" Dynamic Island phone (iPhone 16/17 Pro Max) — 1320x2868 portrait.
+//   - iphone_duo: iPhone Duo foldable, inner/main display — 2007x2853 portrait
+//     (2853x2007 landscape). The default is portrait (Apple lists it first); a
+//     project that captures the Duo in landscape just stores the swapped size.
+// An existing entry with the same key is kept as-is and never overwritten, so a
+// project's own values (e.g. landscape) survive.
 export const STANDARD_DEVICES: Partial<Record<OS, { key: string; fields: Record<string, string> }[]>> = {
   ios: [
     { key: 'iphone_6_9', fields: { simulator: 'iPhone 16 Pro Max', runtime: 'iOS-18-6', resolution: '1320x2868', store_resolution: '1320x2868' } },
@@ -55,12 +61,15 @@ export const PLATFORM_HEAD: Record<OS, [string, string]> = {
   windows: ['Windows', '+ Add Windows device'],
 };
 // [field key, label, placeholder]
+// The capture "resolution" is intentionally not editable here — it is derived
+// from the simulator/emulator at capture time (and kept in screens.json). Only
+// the store upload size is shown, since that is the one the store cares about.
 export const DEVICE_FIELDS: Record<OS, [string, string, string][]> = {
-  ios: [['simulator', 'Simulator', 'iPhone 16 Pro Max'], ['runtime', 'Runtime', 'iOS-18-6'], ['resolution', 'Resolution', '1320x2868'], ['store_resolution', 'Store resolution', 'optional']],
-  ipados: [['simulator', 'Simulator', 'iPad Pro 13-inch (M4)'], ['runtime', 'Runtime', 'iOS-18-6'], ['resolution', 'Resolution', '2064x2752'], ['store_resolution', 'Store resolution', '2752x2064']],
-  macos: [['app', 'App', 'native'], ['resolution', 'Resolution', '2880x1800']],
-  android: [['emulator', 'Emulator (AVD)', 'Pixel_9_Pro_XL'], ['resolution', 'Resolution', '1344x2992'], ['store_resolution', 'Store resolution', '1080x1920']],
-  windows: [['emulator', 'Target', 'local'], ['resolution', 'Resolution', '2560x1440'], ['store_resolution', 'Store resolution', 'optional']],
+  ios: [['simulator', 'Simulator', 'iPhone 16 Pro Max'], ['runtime', 'Runtime', 'iOS-18-6'], ['store_resolution', 'Store resolution', 'optional']],
+  ipados: [['simulator', 'Simulator', 'iPad Pro 13-inch (M4)'], ['runtime', 'Runtime', 'iOS-18-6'], ['store_resolution', 'Store resolution', '2752x2064']],
+  macos: [['app', 'App', 'native'], ['store_resolution', 'Store resolution', '2880x1800']],
+  android: [['emulator', 'Emulator (AVD)', 'Pixel_9_Pro_XL'], ['store_resolution', 'Store resolution', '1080x1920']],
+  windows: [['emulator', 'Target', 'local'], ['store_resolution', 'Store resolution', 'optional']],
 };
 export const DEVICE_DEFAULTS: Record<OS, Record<string, string>> = {
   ios: { key: 'iphone_6_9', simulator: 'iPhone 16 Pro Max', runtime: 'iOS-18-6', resolution: '1320x2868' },
@@ -89,7 +98,8 @@ const RESOLUTIONS: Record<OS, string[]> = {
   android: ['1344x2992', '1440x3120', '1080x2340', '1080x1920'],
   windows: ['3840x2160', '2560x1440', '1920x1080'],
 };
-// Resolutions apps are typically downscaled to for store upload.
+// Fallback store sizes per platform, used only when a device has no capture
+// resolution to derive from (see storeResolutionOptions).
 const STORE_RESOLUTIONS: Record<OS, string[]> = {
   ios: ['1320x2868', '1290x2796', '1242x2688'],
   ipados: ['2752x2064', '2732x2048', '2048x2732'],
@@ -116,6 +126,32 @@ export function deviceFieldOptions(plat: OS, key: string, host: HostDeviceOption
     default:
       return [];
   }
+}
+
+/** "WxH" → "HxW" (swap orientation); null when not a WxH string. */
+export function swapResolution(res: string | undefined): string | null {
+  const m = /^(\d+)x(\d+)$/.exec((res ?? '').trim());
+  return m ? `${m[2]}x${m[1]}` : null;
+}
+
+/** Valid store-upload sizes for ONE device, so the dropdown shows only sizes
+ *  that make sense for it — not every size the platform supports. Apple devices
+ *  upload at their display's pixel size in either orientation, so the options
+ *  are the device's own capture resolution, portrait and landscape (this is how
+ *  the iPhone Duo offers just 2007x2853 / 2853x2007 instead of every iPhone
+ *  size). macOS uploads at its native size. Android/Windows store uploads are
+ *  downscaled to curated targets unrelated to the capture size, so they keep the
+ *  platform fallback list. */
+export function storeResolutionOptions(plat: OS, resolution: string | undefined): string[] {
+  const r = (resolution ?? '').trim();
+  const isWxH = /^\d+x\d+$/.test(r);
+  if (plat === 'ios' || plat === 'ipados') {
+    if (!isWxH) return STORE_RESOLUTIONS[plat] ?? [];
+    const swapped = swapResolution(r);
+    return swapped && swapped !== r ? [r, swapped] : [r];
+  }
+  if (plat === 'macos') return isWxH ? [r] : STORE_RESOLUTIONS.macos ?? [];
+  return STORE_RESOLUTIONS[plat] ?? [];
 }
 
 /* ── store-text field specs + limits ────────────────────────────── */
