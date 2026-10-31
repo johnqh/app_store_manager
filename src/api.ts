@@ -9,17 +9,13 @@ const postJson = (path: string, body: unknown) =>
   req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 export interface RecentEntry { dir: string; exists: boolean }
-export interface BrowseResult {
-  path: string;
-  parent: string | null;
-  hasAppStore: boolean;
-  entries: { name: string; hasAppStore: boolean }[];
-}
+export interface PickResult { path: string | null; hasAppStore?: boolean }
 
 export const api = {
   recent: (): Promise<{ recent: RecentEntry[]; home: string }> => req('/api/recent'),
-  browse: (dir?: string): Promise<BrowseResult> =>
-    req('/api/browse' + (dir ? '?dir=' + encodeURIComponent(dir) : '')),
+  // Open the native folder picker. `dir` seeds the dialog's start location.
+  pick: (dir?: string): Promise<PickResult> =>
+    req('/api/pick' + (dir ? '?dir=' + encodeURIComponent(dir) : '')),
   project: (dir: string): Promise<Project> => req('/api/project?dir=' + encodeURIComponent(dir)),
   deviceOptions: (): Promise<HostDeviceOptions> => req('/api/devices/options'),
   saveFile: (dir: string, relpath: string, content: unknown) =>
@@ -52,4 +48,7 @@ export const api = {
   // Copy raw screenshots from another language (default English) into `toLang`.
   copyRaw: (dir: string, device: string, toLang: string, fromLang = 'en'): Promise<{ ok: boolean; copied: number }> =>
     postJson('/api/screenshots/copy-raw', { dir, device, toLang, fromLang }),
+  // Delete one screenshot file (raw or composed) from disk.
+  deleteScreenshot: (dir: string, kind: 'raw' | 'store', device: string, lang: string, file: string): Promise<{ ok: boolean }> =>
+    postJson('/api/screenshots/delete', { dir, kind, device, lang, file }),
 };

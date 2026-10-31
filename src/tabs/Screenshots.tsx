@@ -33,6 +33,10 @@ export function Screenshots() {
   const [uploading, setUploading] = React.useState<number | null>(null);
   const [dragSeq, setDragSeq] = React.useState<number | null>(null);
   const [copying, setCopying] = React.useState(false);
+  // A long-running batch job (capture or compose) and its run id, for Cancel.
+  const [job, setJob] = React.useState<'capture' | 'compose' | null>(null);
+  const [jobId, setJobId] = React.useState<string | null>(null);
+  const [removing, setRemoving] = React.useState<string | null>(null);
 
   const targetDevs = new Set(P.settings.targets.flatMap(os => P.platforms[os].devices));
   // Every device configured in screens.json (any platform, targeted or not) plus
@@ -131,6 +135,53 @@ export function Screenshots() {
     }
   }
 
+  // Run a long batch job (capture or compose) and refresh when it ends.
+  // scope 'lang' limits to the current language; 'all' does every store
+  // language. Both skip files that already exist (remove one to redo it).
+  async function runJob(kind: 'capture' | 'compose', scope: 'lang' | 'all') {
+    if (!dev) return toast('Pick a device first');
+    const args =
+      kind === 'capture'
+        ? ['--device', dev, '--orientation', 'portrait', '--delay', '3', ...(scope === 'lang' ? ['--languages', lang] : [])]
+        : ['--device', dev, ...(scope === 'lang' ? ['--lang', lang] : [])];
+    setJob(kind);
+    try {
+      const code = await runScript(kind, args, setJobId);
+      // Reload regardless of exit code so whatever landed on disk shows up
+      // (a job whose stream dropped, or was cancelled, still wrote what it
+      // finished before stopping).
+      await reload();
+      const what = kind === 'capture' ? 'Captured' : 'Composed';
+      if (code === 0) toast(scope === 'lang' ? `${what} ${dev} / ${lang}` : `${what} ${dev} (all languages)`);
+      else toast(`${kind === 'capture' ? 'Capture' : 'Compose'} stopped — see Run Scripts`);
+    } finally {
+      setJob(null);
+      setJobId(null);
+    }
+  }
+
+  // Stop an in-flight batch job (kills the script process server-side).
+  function cancelJob() {
+    if (!jobId) return;
+    api.stopRun(jobId);
+    toast('Cancelling…');
+  }
+
+  // Delete a single screenshot file (raw or composed) from disk.
+  async function removeShot(kind: 'raw' | 'store', folder: string, file: string, seq: number) {
+    const key = `${kind}-${seq}`;
+    setRemoving(key);
+    try {
+      await api.deleteScreenshot(P.dir, kind, dev, folder, file);
+      await reload();
+      toast(`Removed ${kind === 'raw' ? 'raw' : 'composed'} #${seq}`);
+    } catch (e: any) {
+      toast(e?.message || `Remove #${seq} failed`);
+    } finally {
+      setRemoving(null);
+    }
+  }
+
   // Copy the English raw captures into the current language (text-free screens).
   async function useEnglishRaws() {
     if (!dev) return toast('Pick a device first');
@@ -199,15 +250,83 @@ export function Screenshots() {
                 <Badge tone={tone}>{busy ? 'uploading' : badge}</Badge>
               </div>
               {url ? (
-                <a href={url} target="_blank" rel="noreferrer" className="block">
-                  <img
-                    loading="lazy"
-                    src={url}
-                    alt={`${s.label} ${seq}`}
-                    className="w-full rounded border border-border bg-black object-contain"
-                    style={{ maxHeight: 300 }}
-                  />
-                </a>
+                <div className="relative">
+                  <a href={url} target="_blank" rel="noreferrer" className="block">
+                    <img
+                      loading="lazy"
+                      src={url}
+                      alt={`${s.label} ${seq}`}
+                      className="w-full rounded border border-border bg-black object-contain"
+                      style={{ maxHeight: 300 }}
+                    />
+                  </a>
+                  {/* Raw actions overlay directly on the image. */}
+                  {isRaw && (
+                    <div className="absolute top-1.5 right-1.5 flex gap-1.5">
+                      <label
+                        className={cn(
+                          'cursor-pointer rounded-md bg-black/70 text-white text-xs px-2 py-1 backdrop-blur-sm hover:bg-black/85',
+                          (busy || !dev) && 'opacity-50 pointer-events-none',
+                        )}
+                        title="Replace this raw screenshot with an image file"
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={busy || !dev}
+                          onChange={e => {
+                            const f = e.target.files?.[0];
+                            if (f) uploadRaw(seq, f);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                        {busy ? 'Uploading…' : 'Replace'}
+                      </label>
+                      <button
+                        type="button"
+                        className={cn(
+                          'rounded-md bg-black/70 text-white text-xs px-2 py-1 backdrop-blur-sm hover:bg-destructive hover:text-destructive-foreground',
+                          removing === `raw-${seq}` && 'opacity-50 pointer-events-none',
+                        )}
+                        disabled={removing === `raw-${seq}`}
+                        title="Remove this raw screenshot"
+                        onClick={() => removeShot('raw', s.folder, file, seq)}
+                      >
+                        {removing === `raw-${seq}` ? '…' : 'Remove'}
+                      </button>
+                    </div>
+                  )}
+                  {/* Store (composed) actions overlay directly on the image. */}
+                  {!isRaw && (
+                    <div className="absolute top-1.5 right-1.5 flex gap-1.5">
+                      <button
+                        type="button"
+                        className={cn(
+                          'rounded-md bg-black/70 text-white text-xs px-2 py-1 backdrop-blur-sm hover:bg-black/85',
+                          (composing === seq || !!job) && 'opacity-50 pointer-events-none',
+                        )}
+                        disabled={composing === seq || !!job}
+                        title={dirty ? 'Composes from the last saved captions — Save first to include edits' : 'Re-compose this store image from its raw'}
+                        onClick={() => composeOne(seq)}
+                      >
+                        {composing === seq ? 'Composing…' : 'Re-compose'}
+                      </button>
+                      <button
+                        type="button"
+                        className={cn(
+                          'rounded-md bg-black/70 text-white text-xs px-2 py-1 backdrop-blur-sm hover:bg-destructive hover:text-destructive-foreground',
+                          removing === `store-${seq}` && 'opacity-50 pointer-events-none',
+                        )}
+                        disabled={removing === `store-${seq}`}
+                        title="Remove this composed screenshot"
+                        onClick={() => removeShot('store', s.folder, file, seq)}
+                      >
+                        {removing === `store-${seq}` ? '…' : 'Remove'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div
                   className={cn(
@@ -221,7 +340,7 @@ export function Screenshots() {
                 </div>
               )}
               <div className="text-[10px] text-muted-foreground mt-1">{s.hint}</div>
-              {isRaw && (
+              {isRaw && !url && (
                 <Button asChild variant="outline" size="sm" className="w-full mt-1.5">
                   <label className="cursor-pointer">
                     <input
@@ -235,20 +354,20 @@ export function Screenshots() {
                         e.currentTarget.value = '';
                       }}
                     />
-                    {busy ? 'Uploading…' : url ? 'Replace raw…' : 'Upload raw…'}
+                    {busy ? 'Uploading…' : 'Upload raw…'}
                   </label>
                 </Button>
               )}
-              {s.kind === 'store' && raw.map[seq] && (
+              {s.kind === 'store' && !file && raw.map[seq] && (
                 <Button
                   variant="outline"
                   size="sm"
                   className="w-full mt-1.5"
-                  disabled={composing !== null}
+                  disabled={composing === seq || !!job}
                   title={dirty ? 'Composes from the last saved captions — Save first to include edits' : undefined}
                   onClick={() => composeOne(seq)}
                 >
-                  {composing === seq ? 'Composing…' : file ? 'Re-compose' : 'Compose from raw'}
+                  {composing === seq ? 'Composing…' : 'Compose from raw'}
                 </Button>
               )}
             </div>
@@ -270,6 +389,47 @@ export function Screenshots() {
           className="w-64"
           options={devices.length ? devices.map(d => ({ value: d, label: d + (targetDevs.has(d) ? '' : ' (not targeted)') })) : [{ value: '', label: 'no devices' }]}
         />
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!dev || !!job}
+          title={dev ? `Capture raw screenshots on ${dev} for ${lang} only (skips existing)` : 'Pick a device first'}
+          onClick={() => runJob('capture', 'lang')}
+        >
+          {job === 'capture' ? 'Capturing…' : `Capture ${lang}`}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!dev || !!job}
+          title={dev ? `Capture raw screenshots on ${dev} for every store language (skips existing)` : 'Pick a device first'}
+          onClick={() => runJob('capture', 'all')}
+        >
+          {job === 'capture' ? 'Capturing…' : 'Capture all langs'}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!dev || !!job}
+          title={dev ? `Compose store images on ${dev} for ${lang} from its raws (skips existing)` : 'Pick a device first'}
+          onClick={() => runJob('compose', 'lang')}
+        >
+          {job === 'compose' ? 'Composing…' : `Compose ${lang}`}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!dev || !!job}
+          title={dev ? `Compose store images on ${dev} for every store language (skips existing)` : 'Pick a device first'}
+          onClick={() => runJob('compose', 'all')}
+        >
+          {job === 'compose' ? 'Composing…' : 'Compose all langs'}
+        </Button>
+        {job && (
+          <Button variant="destructive-outline" size="sm" disabled={!jobId} onClick={cancelJob}>
+            Cancel
+          </Button>
+        )}
         <span className="text-xs text-muted-foreground ml-2">Language</span>
         <Dropdown value={lang} onValueChange={setLang} className="w-40" options={P.storeLanguages.map(l => ({ value: l, label: l }))} />
         {lang !== 'en' && (

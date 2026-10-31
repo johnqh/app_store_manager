@@ -150,6 +150,7 @@ export function Run({
           </Button>
         </div>
         <div className="flex gap-2.5 mt-2.5 flex-wrap">
+          <Button variant="ghost" onClick={() => startRun('localize', [])}>localize</Button>
           <Button variant="ghost" onClick={() => startRun('status', ['--no-open'])}>status</Button>
           <Button variant="ghost" onClick={() => startRun('doctor', [])}>doctor</Button>
           <Button variant="ghost" onClick={() => startRun('cleanup', [])}>cleanup</Button>

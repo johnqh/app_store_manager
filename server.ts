@@ -2,7 +2,7 @@
  * App Store Manager — local backend.
  *
  * A thin Bun server that:
- *   - browses the filesystem so the UI can pick a project directory,
+ *   - opens a native folder picker so the UI can choose a project directory,
  *   - loads/saves a project's app_store config + per-language store text,
  *   - detects app languages (assets/locales) and target platforms,
  *   - serves screenshot images,
@@ -38,6 +38,7 @@ const ALLOWED_SCRIPTS = new Set([
   'capture',
   'capture_raw',
   'compose',
+  'localize',
   'submit',
   'cleanup',
   'status',
@@ -490,32 +491,57 @@ function startRun(dir: string, script: string, args: string[]): Run {
 }
 
 function sseForRun(run: Run): Response {
+  // Hoisted so both start() and cancel() can detach the subscriber. Without
+  // this, a client that disconnects mid-run (closed tab, navigation, proxy
+  // drop) leaves the subscriber enqueueing onto a closed controller, which
+  // throws "Controller is already closed" and crashes the whole server.
+  let sub: ((text: string) => void) | null = null;
+  let closed = false;
+  const detach = () => {
+    if (sub) {
+      run.subscribers.delete(sub);
+      sub = null;
+    }
+  };
   const stream = new ReadableStream({
     start(controller) {
       const enc = new TextEncoder();
       const send = (text: string) => {
-        // Encode as SSE data frames, one per line of output.
-        for (const line of text.split('\n')) {
-          controller.enqueue(enc.encode(`data: ${line}\n`));
+        if (closed) return;
+        try {
+          // Encode as SSE data frames, one per line of output.
+          for (const line of text.split('\n')) {
+            controller.enqueue(enc.encode(`data: ${line}\n`));
+          }
+          controller.enqueue(enc.encode('\n'));
+        } catch {
+          // Client went away mid-write — stop streaming to it.
+          closed = true;
+          detach();
         }
-        controller.enqueue(enc.encode('\n'));
+      };
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {}
+        detach();
       };
       // Replay buffered output, then subscribe to live output.
       send(run.chunks.join(''));
-      if (run.done) {
-        controller.close();
-        return;
-      }
-      const sub = (text: string) => {
+      if (run.done) return finish();
+      sub = (text: string) => {
         send(text);
-        if (run.done) {
-          try {
-            controller.close();
-          } catch {}
-          run.subscribers.delete(sub);
-        }
+        if (run.done) finish();
       };
       run.subscribers.add(sub);
+    },
+    cancel() {
+      // Consumer (HTTP response) aborted — unsubscribe so the run's output
+      // pump never enqueues onto this dead controller.
+      closed = true;
+      detach();
     },
   });
   return new Response(stream, {
@@ -556,29 +582,28 @@ async function handle(req: Request): Promise<Response> {
       return json({ recent, home: HOME });
     }
 
-    // ---- directory browser ----
-    if (p === '/api/browse') {
-      const target = url.searchParams.get('dir') || join(HOME, 'projects');
-      const start = existsSync(target) ? target : HOME;
-      try {
-        const entries = [];
-        for (const e of await readdir(start, { withFileTypes: true })) {
-          if (!e.isDirectory() || e.name.startsWith('.')) continue;
-          entries.push({
-            name: e.name,
-            hasAppStore: existsSync(join(start, e.name, 'app_store')),
-          });
-        }
-        entries.sort((a, b) => a.name.localeCompare(b.name));
-        return json({
-          path: start,
-          parent: dirname(start) === start ? null : dirname(start),
-          hasAppStore: existsSync(join(start, 'app_store')),
-          entries,
-        });
-      } catch (e) {
-        return badRequest(String(e));
-      }
+    // ---- native folder picker (macOS) ----
+    // Pops the standard macOS "choose folder" dialog via osascript and returns
+    // the chosen absolute path. Returns { path: null } when the user cancels.
+    if (p === '/api/pick') {
+      const want = url.searchParams.get('dir') || join(HOME, 'projects');
+      const base = existsSync(want)
+        ? want
+        : existsSync(join(HOME, 'projects'))
+          ? join(HOME, 'projects')
+          : HOME;
+      // Embed the start location as an AppleScript string literal (escaped).
+      const loc = base.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const script =
+        `set f to choose folder with prompt "Select a project folder" ` +
+        `default location (POSIX file "${loc}")\n` +
+        `POSIX path of f`;
+      const proc = Bun.spawn(['osascript', '-e', script], { stdout: 'pipe', stderr: 'ignore' });
+      const out = (await new Response(proc.stdout).text()).trim();
+      // Non-zero exit (or empty output) means the user cancelled the dialog.
+      if ((await proc.exited) !== 0 || !out) return json({ path: null });
+      const dir = out.replace(/\/+$/, ''); // POSIX path of a folder has a trailing slash
+      return json({ path: dir, hasAppStore: existsSync(join(dir, 'app_store')) });
     }
 
     // ---- host device options (installed simulators / runtimes / AVDs) ----
@@ -662,6 +687,24 @@ async function handle(req: Request): Promise<Response> {
         copied++;
       }
       return json({ ok: true, copied });
+    }
+
+    // ---- delete one screenshot file (raw or composed) ----
+    if (p === '/api/screenshots/delete' && req.method === 'POST') {
+      const body = (await req.json()) as {
+        dir: string;
+        kind: 'raw' | 'store';
+        device: string;
+        lang: string;
+        file: string;
+      };
+      if (!body.dir || !body.device || !body.lang || !body.file) return badRequest('Missing fields');
+      if (body.kind !== 'raw' && body.kind !== 'store') return badRequest('Invalid kind');
+      const base = join(body.dir, 'app_store');
+      const target = within(base, `screenshots/${body.kind}/${body.device}/${body.lang}/${body.file}`);
+      if (!target) return badRequest('Invalid path');
+      if (existsSync(target)) await rm(target);
+      return json({ ok: true });
     }
 
     // ---- invalidate stale translations when the English source changes ----

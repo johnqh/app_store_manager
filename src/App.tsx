@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { MasterDetailLayout, MasterListItem } from '@sudobility/components';
 import { Squares2X2Icon, DevicePhoneMobileIcon, PhotoIcon, DocumentTextIcon, LanguageIcon, CommandLineIcon } from '@heroicons/react/24/outline';
-import { api, type BrowseResult, type RecentEntry } from './api';
+import { api, type RecentEntry } from './api';
 import { cn } from './lib';
 import type { Project, RunState } from './types';
-import { Badge, Button, Card, ToastProvider } from './ui';
+import { Button, Card, ToastProvider } from './ui';
 import { Overview } from './tabs/Overview';
 import { Devices } from './tabs/Devices';
 import { StoreText } from './tabs/StoreText';
@@ -21,7 +21,7 @@ interface AppCtxValue {
   setLang: (l: string) => void;
   storeTab: 'apple' | 'google' | 'microsoft';
   setStoreTab: (s: 'apple' | 'google' | 'microsoft') => void;
-  runScript: (script: string, args: string[]) => Promise<number>;
+  runScript: (script: string, args: string[], onStart?: (runId: string) => void) => Promise<number>;
 }
 const AppCtx = React.createContext<AppCtxValue | null>(null);
 export const useApp = () => {
@@ -92,18 +92,33 @@ function Root() {
 
   /* run management (kept here so output survives tab switches) */
   const startRun = React.useCallback(
-    (script: string, args: string[]): Promise<number> =>
+    (script: string, args: string[], onStart?: (runId: string) => void): Promise<number> =>
       new Promise(async resolve => {
         if (!project) return resolve(-1);
-        const { runId, label } = await api.run(project.dir, script, args);
+        let runId: string;
+        let label: string;
+        try {
+          ({ runId, label } = await api.run(project.dir, script, args));
+        } catch (e: any) {
+          // Never leave the caller awaiting forever — surface the failure and resolve.
+          setRuns(rs => [{ id: `${script}-${Date.now()}`, script, label: `${script} ${args.join(' ')}`, output: `Failed to start ${script}: ${e?.message || e}\n`, status: 'error', code: -1 }, ...rs]);
+          return resolve(-1);
+        }
+        // Hand the run id to the caller so it can offer a cancel affordance.
+        onStart?.(runId);
         setRuns(rs => [{ id: runId, script, label, output: `$ app_store/scripts/${script}.sh ${args.join(' ')}\n`, status: 'running', code: null }, ...rs]);
         const es = new EventSource(`/api/run/${runId}/stream`);
         es.onmessage = e => {
-          const m = e.data.match(/^__EXIT__ (-?\d+)/);
+          // The exit marker can arrive anywhere in an event's data: on its own
+          // (framed with surrounding newlines, so a leading "\n") or bundled at
+          // the end of the replayed buffer for a run that finished before we
+          // connected. Match it anywhere, and strip it from the shown output.
+          const m = e.data.match(/__EXIT__ (-?\d+)/);
           if (m) {
             const code = Number(m[1]);
             es.close();
-            setRuns(rs => rs.map(r => (r.id === runId ? { ...r, status: code === 0 ? 'done' : 'error', code, output: r.output + `\n[exit ${code}]\n` } : r)));
+            const shown = e.data.replace(/\n*__EXIT__ -?\d+\n*/, '');
+            setRuns(rs => rs.map(r => (r.id === runId ? { ...r, status: code === 0 ? 'done' : 'error', code, output: r.output + (shown ? shown + '\n' : '') + `[exit ${code}]\n` } : r)));
             resolve(code);
             return;
           }
@@ -200,15 +215,29 @@ function Topbar({ projectDir, onChange }: { projectDir?: string; onChange: () =>
 /* ── project picker modal ───────────────────────────────────────── */
 function ProjectModal({ onPick, onClose }: { onPick: (dir: string) => void; onClose: () => void }) {
   const [recent, setRecent] = React.useState<RecentEntry[]>([]);
-  const [browse, setBrowse] = React.useState<BrowseResult | null>(null);
+  const [picking, setPicking] = React.useState(false);
+  const [warn, setWarn] = React.useState<string | null>(null);
 
-  const go = React.useCallback((dir?: string) => api.browse(dir).then(setBrowse), []);
   React.useEffect(() => {
-    api.recent().then(r => {
-      setRecent(r.recent);
-      go(r.recent[0]?.dir);
-    });
-  }, [go]);
+    api.recent().then(r => setRecent(r.recent));
+  }, []);
+
+  const browse = React.useCallback(async () => {
+    setWarn(null);
+    setPicking(true);
+    try {
+      // Seed the dialog near the most recent project, if any.
+      const res = await api.pick(recent[0]?.dir);
+      if (!res.path) return; // user cancelled
+      if (!res.hasAppStore) {
+        setWarn(`${res.path} has no app_store/ folder.`);
+        return;
+      }
+      onPick(res.path);
+    } finally {
+      setPicking(false);
+    }
+  }, [onPick, recent]);
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={e => e.target === e.currentTarget && onClose()}>
@@ -223,33 +252,14 @@ function ProjectModal({ onPick, onClose }: { onPick: (dir: string) => void; onCl
                   <span className={cn('font-mono text-sm', !r.exists && 'text-muted-foreground')}>{(r.exists ? '📦 ' : '⚠️ ') + r.dir}</span>
                 </div>
               ))}
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2 mt-3">Browse</div>
             </>
           )}
-          {browse && (
-            <>
-              <div className="font-mono text-xs text-muted-foreground break-all mb-2.5">
-                {browse.path}
-                {browse.hasAppStore && '   ✓ has app_store'}
-              </div>
-              {browse.parent && (
-                <div className="flex items-center px-2.5 py-2 rounded-md hover:bg-muted cursor-pointer" onClick={() => go(browse.parent!)}>
-                  ⬆ ..
-                </div>
-              )}
-              {browse.entries.map(e => (
-                <div key={e.name} className="flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-muted cursor-pointer" onClick={() => go(browse.path + '/' + e.name)}>
-                  <span>{(e.hasAppStore ? '📦 ' : '📁 ') + e.name}</span>
-                  {e.hasAppStore && <Badge tone="ok">app_store</Badge>}
-                </div>
-              ))}
-            </>
-          )}
+          {warn && <div className="mt-3 text-sm text-destructive">{warn}</div>}
         </div>
         <div className="px-5 py-3.5 border-t border-border flex gap-2.5 justify-end">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!browse?.hasAppStore} onClick={() => browse && onPick(browse.path)}>
-            Open this folder
+          <Button variant="primary" disabled={picking} onClick={browse}>
+            {picking ? 'Choosing…' : 'Browse…'}
           </Button>
         </div>
       </div>

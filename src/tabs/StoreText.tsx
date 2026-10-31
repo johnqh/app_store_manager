@@ -6,10 +6,28 @@ import type { LangText, StoreId } from '../types';
 import { Button, Card, Dropdown, Field, Input, PageHeader, Textarea, useToast } from '../ui';
 
 export function StoreText() {
-  const { project, reload, lang, setLang, storeTab, setStoreTab } = useApp();
+  const { project, reload, lang, setLang, storeTab, setStoreTab, runScript } = useApp();
   const toast = useToast();
   const [draft, setDraft] = React.useState<LangText>(() => structuredClone(project.text[lang] ?? { info: {}, screens: [] }));
   const [dirty, setDirty] = React.useState(false);
+  const [localizing, setLocalizing] = React.useState(false);
+
+  const otherLangs = project.storeLanguages.filter(l => l !== 'en');
+
+  // Translate the hand-authored en/ source — both listing text (info.json) and
+  // screenshot captions (screens.json) — into every other store language.
+  async function localize() {
+    if (dirty) return toast('Save your changes first');
+    setLocalizing(true);
+    try {
+      const code = await runScript('localize', []);
+      await reload();
+      if (code === 0) toast(`Localized store text & captions → ${otherLangs.length} language${otherLangs.length === 1 ? '' : 's'}`);
+      else toast('Localize failed — see Run Scripts');
+    } finally {
+      setLocalizing(false);
+    }
+  }
 
   // Reset the working copy whenever the active language changes.
   React.useEffect(() => {
@@ -40,6 +58,44 @@ export function StoreText() {
     setDirty(true);
   };
 
+  // Apple keywords (comma-separated string, or already an array) → clean item list.
+  const appleKeywordItems = (): string[] => {
+    const kw = draft.info[STORE_KEY.apple]?.keywords;
+    const src = Array.isArray(kw) ? kw.map(String) : typeof kw === 'string' ? kw.split(',') : [];
+    return src.map(s => s.trim()).filter(Boolean);
+  };
+
+  // Copy Apple App Store keywords into the current store's target field.
+  // Google tags stay comma-separated (array); Microsoft search terms join with ';'.
+  const copyFromAppleKeywords = (targetKey: string, asArray: boolean, sep: ',' | ';') => {
+    const items = appleKeywordItems();
+    if (!items.length) return toast('No Apple App Store keywords to copy');
+    setDraft(prev => {
+      const next = structuredClone(prev);
+      const o = (next.info[storeKey] = next.info[storeKey] || {});
+      o[targetKey] = asArray ? items : items.join(sep);
+      return next;
+    });
+    setDirty(true);
+    toast(`Copied ${items.length} keyword${items.length === 1 ? '' : 's'} from Apple App Store`);
+  };
+
+  // The "copy from Apple keywords" CTA shown next to certain fields.
+  const ctaFor = (key: string): React.ReactNode => {
+    const handler =
+      storeTab === 'google' && key === 'tags'
+        ? () => copyFromAppleKeywords('tags', true, ',')
+        : storeTab === 'microsoft' && key === 'searchTerms'
+          ? () => copyFromAppleKeywords('searchTerms', false, ';')
+          : null;
+    if (!handler) return null;
+    return (
+      <button type="button" className="text-primary hover:underline font-medium" onClick={handler}>
+        ← Copy from Apple keywords
+      </button>
+    );
+  };
+
   async function save() {
     await api.saveFile(project.dir, `screenshots/info/${lang}/info.json`, draft.info);
 
@@ -66,6 +122,20 @@ export function StoreText() {
         <span className="text-xs text-muted-foreground">Language</span>
         <Dropdown value={lang} onValueChange={setLang} className="w-40" options={project.storeLanguages.map(l => ({ value: l, label: l }))} />
         <span className="flex-1" />
+        <Button
+          variant="outline"
+          disabled={localizing || dirty || otherLangs.length === 0}
+          title={
+            otherLangs.length === 0
+              ? 'Only one store language — nothing to translate into'
+              : dirty
+                ? 'Save your changes before localizing'
+                : `Translate the English source (listing text + screenshot captions) into ${otherLangs.length} other language${otherLangs.length === 1 ? '' : 's'}`
+          }
+          onClick={localize}
+        >
+          {localizing ? 'Localizing…' : 'Localize all languages'}
+        </Button>
         <Button variant="primary" disabled={!dirty} onClick={save}>Save {lang}</Button>
       </div>
 
@@ -84,7 +154,7 @@ export function StoreText() {
 
       <Card>
         {FIELD_SPECS[storeTab].map(spec => (
-          <FieldEditor key={spec[0]} spec={spec} obj={obj} onChange={setField} />
+          <FieldEditor key={spec[0]} spec={spec} obj={obj} onChange={setField} cta={ctaFor(spec[0])} />
         ))}
       </Card>
     </>
@@ -106,7 +176,7 @@ function changedKeys(oldInfo: any, newInfo: any): Record<string, string[]> {
   return out;
 }
 
-function FieldEditor({ spec, obj, onChange }: { spec: FieldSpec; obj: Record<string, any>; onChange: (key: string, raw: string, isArray: boolean) => void }) {
+function FieldEditor({ spec, obj, onChange, cta }: { spec: FieldSpec; obj: Record<string, any>; onChange: (key: string, raw: string, isArray: boolean) => void; cta?: React.ReactNode }) {
   const [key, label, max, required, multiline] = spec;
   let v = obj[key];
   const isArray = Array.isArray(v);
@@ -116,8 +186,10 @@ function FieldEditor({ spec, obj, onChange }: { spec: FieldSpec; obj: Record<str
   const over = !!max && len > max;
   const counter = max ? `${len} / ${max}` : `${len}`;
 
+  const labelNode = cta ? <span className="inline-flex items-center gap-2">{label + (required ? ' *' : '')}{cta}</span> : label + (required ? ' *' : '');
+
   return (
-    <Field label={label + (required ? ' *' : '')} counter={counter} counterOver={over}>
+    <Field label={labelNode} counter={counter} counterOver={over}>
       {multiline ? (
         <Textarea rows={6} value={v} className={over ? 'border-destructive' : ''} onChange={val => onChange(key, val, isArray)} />
       ) : (
