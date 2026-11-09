@@ -24,7 +24,10 @@ bun run start          # build the UI + serve at http://localhost:4317  (PORT=xx
 # or, for UI development with hot reload:
 bun run server         # terminal 1: API/server on :4317
 bun run dev            # terminal 2: Vite dev server on :5319 (proxies /api → :4317)
+bun run dev:all        # or both at once in one terminal
 ```
+
+There is no test or lint script; type-check with `bunx tsc --noEmit`.
 
 Then open the URL. On first launch you pick a project; recent projects are remembered in
 `~/.app_store_manager/config.json`.
@@ -41,21 +44,24 @@ Then open the URL. On first launch you pick a project; recent projects are remem
    persisted per project.
    - iOS / iPadOS / macOS → `apple`, Android → `google`, Windows → `microsoft` (the
      `submit.sh --platforms` tokens).
-4. **Screenshot Paths** — edit `paths.json` (the ordered deep-link paths captured per screen;
+4. **Devices** — edit the capture devices per platform in `screens.json` (simulator/emulator
+   names, the store resolution each device composes to). The capture resolution is derived, not
+   edited here. Changing devices re-computes which platforms are available.
+5. **Screenshot Paths** — edit `paths.json` (the ordered deep-link paths captured per screen;
    path *N* pairs with caption *N*).
-5. **Store Text** — per-language editor for Apple / Google / Microsoft listings
+6. **Store Text** — per-language editor for Apple / Google / Microsoft listings
    (`screenshots/info/<lang>/info.json`) plus the screenshot captions
    (`screenshots/info/<lang>/screens.json`), with **live character counts and limit
    validation** (Apple title/subtitle 30, keywords 100, promo 170, desc 4000; Google short
    desc 80, full desc 4000; etc.) and required-field checks.
-6. **Screenshots** — thumbnail grid of `screenshots/raw/` (and composed `store/`) per device ×
+7. **Screenshots** — thumbnail grid of `screenshots/raw/` (and composed `store/`) per device ×
    language; folders missing for a targeted platform are flagged red. Language folders are
    matched case-insensitively (the repos mix `zh-Hant` / `zh-hant`).
-7. **Languages** — detects the app's languages from `assets/locales/`, compares them to the
+8. **Languages** — detects the app's languages from `assets/locales/`, compares them to the
    store-text folders, and **creates missing `screenshots/info/<lang>/` folders** (copied from
    the primary language as a draft) and aligns `languages.json`. Preview with a dry run first.
-8. **Run Scripts** — CTAs to run each script individually (`build`, `prepare`, `capture`,
-   `compose`, `submit`, plus `status` / `doctor` / `cleanup`) **or the full pipelines**
+9. **Run Scripts** — CTAs to run each script individually (`build`, `prepare`, `capture`,
+   `compose`, `localize`, `submit`, plus `status` / `doctor` / `cleanup`) **or the full pipelines**
    (`capture_raw`, and `capture_raw → compose → submit`), with option toggles (orientation,
    delay, device, skip-build/release, dry-run, screenshots/subscriptions/metadata-only).
    Output streams live into the console; each run can be stopped.
