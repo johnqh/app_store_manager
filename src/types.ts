@@ -40,7 +40,7 @@ export interface Project {
   };
   /** Device key → pixel size ("WxH") of its first composed store image, if any. */
   storeResolutions: Record<string, string>;
-  settings: { targets: OS[] };
+  settings: { targets: OS[]; captureDelay?: number };
 }
 
 /** Host-enumerated device options (installed simulators/runtimes/AVDs). */

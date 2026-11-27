@@ -27,8 +27,22 @@ function seqMap(files: string[]): Record<number, string> {
 type Row = { path: string; caps: Record<string, Caption> };
 
 export function Screenshots() {
-  const { project: P, lang, setLang, reload, runScript } = useApp();
+  const { project: P, lang, setLang, reload, runScript, patch, reloadKey } = useApp();
   const toast = useToast();
+  // Seconds to wait after the deep link before capturing the raw screenshot
+  // (persisted per-project in settings; --delay for the capture script). Kept in
+  // local state so typing is smooth, written through to settings on blur.
+  const [delay, setDelay] = React.useState(String(P.settings.captureDelay ?? 3));
+  React.useEffect(() => setDelay(String(P.settings.captureDelay ?? 3)), [P.settings.captureDelay]);
+  const captureDelay = Math.max(0, Math.round(Number(delay)) || 0);
+  async function saveDelay() {
+    setDelay(String(captureDelay)); // normalise what's shown (clamp, drop blanks/decimals)
+    if (captureDelay === (P.settings.captureDelay ?? 3)) return;
+    const next = { ...P.settings, captureDelay };
+    patch(p => { p.settings = next; });
+    await api.saveSettings(P.dir, next);
+    toast(`Capture delay set to ${captureDelay}s`);
+  }
   const [composing, setComposing] = React.useState<number | null>(null);
   const [uploading, setUploading] = React.useState<number | null>(null);
   const [dragSeq, setDragSeq] = React.useState<number | null>(null);
@@ -142,7 +156,7 @@ export function Screenshots() {
     if (!dev) return toast('Pick a device first');
     const args =
       kind === 'capture'
-        ? ['--device', dev, '--orientation', 'portrait', '--delay', '3', ...(scope === 'lang' ? ['--languages', lang] : [])]
+        ? ['--device', dev, '--orientation', 'portrait', '--delay', String(captureDelay), ...(scope === 'lang' ? ['--languages', lang] : [])]
         : ['--device', dev, ...(scope === 'lang' ? ['--lang', lang] : [])];
     setJob(kind);
     try {
@@ -213,7 +227,7 @@ export function Screenshots() {
     <div className="flex items-stretch gap-2 flex-wrap sm:flex-nowrap">
       {stages.map((s, idx) => {
         const file = s.map[seq];
-        const url = file ? api.screenshotUrl(P.dir, s.kind, dev, s.folder, file) : undefined;
+        const url = file ? api.screenshotUrl(P.dir, s.kind, dev, s.folder, file, reloadKey) : undefined;
         // ok — present · error — raw missing on a targeted device (red) ·
         // pending — composed missing but raw exists (amber) · none — nothing expected yet
         const state: 'ok' | 'error' | 'pending' | 'none' = file
@@ -389,11 +403,22 @@ export function Screenshots() {
           className="w-64"
           options={devices.length ? devices.map(d => ({ value: d, label: d + (targetDevs.has(d) ? '' : ' (not targeted)') })) : [{ value: '', label: 'no devices' }]}
         />
+        <span className="text-xs text-muted-foreground">Delay (s)</span>
+        <input
+          type="number"
+          min={0}
+          value={delay}
+          onChange={e => setDelay(e.target.value)}
+          onBlur={saveDelay}
+          disabled={!!job}
+          title="Seconds to wait after the deep link loads before taking the raw screenshot (gives the screen time to finish rendering). Saved per project."
+          className="flex h-9 w-16 rounded-md border border-input bg-background px-2 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 ring-offset-background disabled:opacity-50"
+        />
         <Button
           variant="outline"
           size="sm"
           disabled={!dev || !!job}
-          title={dev ? `Capture raw screenshots on ${dev} for ${lang} only (skips existing)` : 'Pick a device first'}
+          title={dev ? `Capture raw screenshots on ${dev} for ${lang} only (skips existing, waits ${captureDelay}s per screen)` : 'Pick a device first'}
           onClick={() => runJob('capture', 'lang')}
         >
           {job === 'capture' ? 'Capturing…' : `Capture ${lang}`}

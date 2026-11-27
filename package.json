@@ -10,7 +10,8 @@
     "dev:all": "trap 'kill 0' INT TERM EXIT; bun run server.ts & vite",
     "build": "vite build",
     "start": "vite build && bun run server.ts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "macapp": "./macapp/scripts/build-app.sh"
   },
   "dependencies": {
     "@heroicons/react": "^2.2.0",

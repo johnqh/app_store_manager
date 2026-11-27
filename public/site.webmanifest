@@ -1,0 +1,11 @@
+{
+  "name": "App Store Manager",
+  "short_name": "App Store Mgr",
+  "icons": [
+    { "src": "/favicon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/apple-touch-icon.png", "type": "image/png", "sizes": "180x180" }
+  ],
+  "theme_color": "#2563EB",
+  "background_color": "#2563EB",
+  "display": "standalone"
+}

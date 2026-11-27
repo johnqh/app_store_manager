@@ -42,15 +42,16 @@ export const DEVICE_GROUPS: { label: string; platforms: OS[] }[] = [
 // Pixel sizes follow Apple's screenshot specifications:
 //   https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/
 //   - iphone_6_9: 6.9" Dynamic Island phone (iPhone 16/17 Pro Max) — 1320x2868 portrait.
-//   - iphone_duo: iPhone Duo foldable, inner/main display — 2007x2853 portrait
-//     (2853x2007 landscape). The default is portrait (Apple lists it first); a
-//     project that captures the Duo in landscape just stores the swapped size.
+//   - iphone_duo: iPhone Duo foldable, inner/main display — 2853x2007 landscape
+//     (2007x2853 portrait). The simulator renders this display landscape, so the
+//     scaffold defaults to landscape to match the raw capture; a project that
+//     captures the Duo in portrait just stores the swapped size.
 // An existing entry with the same key is kept as-is and never overwritten, so a
 // project's own values (e.g. landscape) survive.
 export const STANDARD_DEVICES: Partial<Record<OS, { key: string; fields: Record<string, string> }[]>> = {
   ios: [
     { key: 'iphone_6_9', fields: { simulator: 'iPhone 16 Pro Max', runtime: 'iOS-18-6', resolution: '1320x2868', store_resolution: '1320x2868' } },
-    { key: 'iphone_duo', fields: { simulator: 'iPhone Duo', runtime: 'iOS-27-2', resolution: '2007x2853', store_resolution: '2007x2853' } },
+    { key: 'iphone_duo', fields: { simulator: 'iPhone Duo', runtime: 'iOS-27-2', resolution: '2853x2007', store_resolution: '2853x2007' } },
   ],
 };
 export const PLATFORM_HEAD: Record<OS, [string, string]> = {
@@ -241,6 +242,34 @@ export function screenshotIssues(p: Project, os: OS): string[] {
   return issues;
 }
 export const activeStores = (p: Project): StoreId[] => [...new Set(p.settings.targets.map(osToStore))];
+
+/** Merge any missing STANDARD_DEVICES into a screens map, keeping every existing
+ *  entry untouched (a device with the same key is never overwritten). Returns the
+ *  screens object to use and whether anything was added. This mirrors the
+ *  scaffolding the Devices tab shows; persisting it on project load keeps the
+ *  device list identical across Devices, Screenshots, Overview and Run instead of
+ *  only existing in the Devices tab's unsaved draft. */
+export function withStandardDevices(
+  screens: Record<string, Record<string, Record<string, string>>> = {},
+): { screens: Record<string, Record<string, Record<string, string>>>; changed: boolean } {
+  let changed = false;
+  const out = { ...screens };
+  for (const plat of PLATFORM_ORDER) {
+    const stds = STANDARD_DEVICES[plat];
+    if (!stds?.length) continue;
+    const existing = out[plat] || {};
+    let platObj = existing;
+    for (const std of stds) {
+      if (!platObj[std.key]) {
+        if (platObj === existing) platObj = { ...existing }; // copy-on-write
+        platObj[std.key] = { ...std.fields };
+        changed = true;
+      }
+    }
+    if (platObj !== existing) out[plat] = platObj;
+  }
+  return { screens: out, changed };
+}
 
 /** Recompute platform availability/devices locally (mirrors the server). */
 export function recomputePlatforms(p: Project): Project['platforms'] {

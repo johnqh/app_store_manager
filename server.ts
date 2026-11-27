@@ -29,7 +29,11 @@ const PORT = Number(process.env.PORT ?? 4317);
 const HOME = homedir();
 const CONFIG_DIR = join(HOME, '.app_store_manager');
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
-const DIST_DIR = join(import.meta.dir, 'dist');
+// `dist/` location. Defaults to the folder beside this module (dev / `bun run
+// start`). The packaged Mac app sets ASM_DIST_DIR to the UI shipped inside the
+// .app bundle (Contents/Resources/dist), since a `bun build --compile` binary
+// has no sibling dist/ on disk.
+const DIST_DIR = process.env.ASM_DIST_DIR ?? join(import.meta.dir, 'dist');
 
 // Scripts the Run tab is allowed to invoke (wrappers in app_store/scripts/).
 const ALLOWED_SCRIPTS = new Set([
@@ -73,7 +77,10 @@ function within(base: string, child: string): string | null {
 
 // ── manager config (recent projects + per-project settings) ───────────────────
 
-type ProjectSettings = { targets: string[] };
+// captureDelay: seconds to wait after sending the deep link before grabbing the
+// raw screenshot (passed to capture as --delay). Optional for back-compat with
+// configs written before it existed; the client falls back to 3 when absent.
+type ProjectSettings = { targets: string[]; captureDelay?: number };
 type ManagerConfig = {
   recent: string[];
   settings: Record<string, ProjectSettings>;
@@ -220,6 +227,7 @@ async function loadProject(dir: string) {
     targets: (['ios', 'ipados', 'macos', 'android', 'windows'] as const).filter(
       p => platforms[p].available,
     ),
+    captureDelay: 3,
   };
 
   return {

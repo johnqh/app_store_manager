@@ -1,7 +1,25 @@
 import type { HostDeviceOptions, Project } from './types';
 
+/** Thrown when the backend API can't be reached at all (not running / wrong port). */
+export class BackendUnreachableError extends Error {
+  constructor() {
+    super(
+      "Can't reach the backend API. Run `bun run start` (serves the UI + API together on :4317). " +
+        'If you started the UI with `bun run dev`, also run `bun run server` in another terminal.',
+    );
+    this.name = 'BackendUnreachableError';
+  }
+}
+
 async function req(path: string, opts?: RequestInit) {
-  const r = await fetch(path, opts);
+  let r: Response;
+  try {
+    r = await fetch(path, opts);
+  } catch {
+    // fetch() rejects (TypeError) only on network-level failure — here that
+    // means the Bun API server isn't listening. Turn it into a clear message.
+    throw new BackendUnreachableError();
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || r.statusText);
   return r.json();
 }
@@ -33,8 +51,11 @@ export const api = {
   run: (dir: string, script: string, args: string[]): Promise<{ runId: string; label: string }> =>
     postJson('/api/run', { dir, script, args }),
   stopRun: (id: string) => fetch(`/api/run/${id}/stop`, { method: 'POST' }),
-  screenshotUrl: (dir: string, kind: string, device: string, lang: string, file: string) =>
-    `/api/screenshot?dir=${encodeURIComponent(dir)}&kind=${kind}&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}&file=${encodeURIComponent(file)}`,
+  // `v` is a cache-buster (the app's reloadKey): it changes the URL after a
+  // (re)compose/capture so the browser refetches instead of serving the stale
+  // cached image at the otherwise-identical path. Ignored by the server.
+  screenshotUrl: (dir: string, kind: string, device: string, lang: string, file: string, v?: number) =>
+    `/api/screenshot?dir=${encodeURIComponent(dir)}&kind=${kind}&device=${encodeURIComponent(device)}&lang=${encodeURIComponent(lang)}&file=${encodeURIComponent(file)}${v != null ? `&v=${v}` : ''}`,
   // Upload a manually-captured raw screenshot (drag-and-drop) for one seq.
   uploadRaw: (dir: string, device: string, lang: string, seq: number, file: File): Promise<{ ok: boolean; file: string }> => {
     const fd = new FormData();

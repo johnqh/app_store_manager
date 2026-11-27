@@ -43,7 +43,9 @@ export function Run({
 }) {
   const { project } = useApp();
   const toast = useToast();
-  const [o, setO] = React.useState<Opts>(DEFAULT_OPTS);
+  // Seed the capture delay from the per-project setting (editable on the
+  // Screenshots tab); it stays a session-local override from here.
+  const [o, setO] = React.useState<Opts>(() => ({ ...DEFAULT_OPTS, delay: String(project.settings.captureDelay ?? 3) }));
   const set = <K extends keyof Opts>(k: K, v: Opts[K]) => setO(p => ({ ...p, [k]: v }));
 
   const allDevices = Object.values(project.platforms).flatMap(p => p.devices);
@@ -75,6 +77,14 @@ export function Run({
     if (o.subscriptions) a.push('--subscriptions');
     if (o.metadataOnly) a.push('--metadata-only');
     if (o.skipBuild) a.push('--skip-build');
+    if (forceDry || o.dryRun) a.push('--dry-run');
+    return a;
+  };
+  // Upload only screenshots: no build, no binary, no metadata. Apple gets a true
+  // screenshots-only pass; other stores fall back to metadata+screenshots (see
+  // submit.sh). Independent of the checkboxes above.
+  const screenshotsOnlyArgs = (forceDry?: boolean): string[] => {
+    const a = ['--platforms', stores.join(','), '--screenshots-only'];
     if (forceDry || o.dryRun) a.push('--dry-run');
     return a;
   };
@@ -138,6 +148,7 @@ export function Run({
         </div>
         <div className="flex gap-2.5 flex-wrap">
           <Button variant="primary" onClick={() => (stores.length ? startRun('submit', submitArgs()) : toast('Select a platform in Overview'))}>Submit metadata + screenshots</Button>
+          <Button variant="outline" onClick={() => (stores.length ? startRun('submit', screenshotsOnlyArgs()) : toast('Select a platform in Overview'))} title="Upload only screenshots — skips build, binary and metadata. Apple is true screenshots-only; other stores skip the binary but still sync metadata.">Upload screenshots only</Button>
           <Button variant="ghost" onClick={() => (stores.length ? startRun('submit', submitArgs(true)) : toast('Select a platform'))}>Submit (dry run)</Button>
         </div>
       </Card>

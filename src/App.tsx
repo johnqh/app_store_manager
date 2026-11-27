@@ -2,9 +2,9 @@ import * as React from 'react';
 import { MasterDetailLayout, MasterListItem } from '@sudobility/components';
 import { Squares2X2Icon, DevicePhoneMobileIcon, PhotoIcon, DocumentTextIcon, LanguageIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 import { api, type RecentEntry } from './api';
-import { cn } from './lib';
+import { cn, recomputePlatforms, withStandardDevices } from './lib';
 import type { Project, RunState } from './types';
-import { Button, Card, ToastProvider } from './ui';
+import { Button, ToastProvider, useToast } from './ui';
 import { Overview } from './tabs/Overview';
 import { Devices } from './tabs/Devices';
 import { StoreText } from './tabs/StoreText';
@@ -22,6 +22,10 @@ interface AppCtxValue {
   storeTab: 'apple' | 'google' | 'microsoft';
   setStoreTab: (s: 'apple' | 'google' | 'microsoft') => void;
   runScript: (script: string, args: string[], onStart?: (runId: string) => void) => Promise<number>;
+  // Bumped on every project (re)load, so screenshot <img> URLs change and the
+  // browser refetches freshly-composed/captured images instead of serving the
+  // byte-identical (stale) cached copy. See api.screenshotUrl's `v` param.
+  reloadKey: number;
 }
 const AppCtx = React.createContext<AppCtxValue | null>(null);
 export const useApp = () => {
@@ -49,6 +53,7 @@ export default function App() {
 }
 
 function Root() {
+  const toast = useToast();
   const [project, setProject] = React.useState<Project | null>(null);
   const [tab, setTab] = React.useState('overview');
   // Mobile master-detail state: show the nav list or the selected tab's content.
@@ -57,19 +62,53 @@ function Root() {
   const [storeTab, setStoreTab] = React.useState<'apple' | 'google' | 'microsoft'>('apple');
   const [picking, setPicking] = React.useState(false);
   const [runs, setRuns] = React.useState<RunState[]>([]);
+  // Cache-buster for screenshot image URLs; bumped whenever a project loads or
+  // reloads so recomposed/recaptured images refetch instead of showing stale.
+  const [reloadKey, setReloadKey] = React.useState(0);
 
-  const openProject = React.useCallback(async (dir: string) => {
-    const p = await api.project(dir);
-    setProject(p);
-    setLang(p.storeLanguages.includes('en') ? 'en' : p.storeLanguages[0] || 'en');
-    setTab('overview');
-    setPicking(false);
+  // Persist the standard devices (e.g. iPhone always has iphone_6_9 + iphone_duo)
+  // into screens.json the moment a project loads, so there is never an
+  // unsaved-but-shown state where the Devices tab scaffolds a device the
+  // Screenshots/Overview/Run tabs can't see. Idempotent: once written, later
+  // loads find nothing missing and don't touch the file. A write failure still
+  // returns the scaffolded project so the tabs stay consistent in-session.
+  const ensureStandardDevices = React.useCallback(async (p: Project): Promise<Project> => {
+    const { screens, changed } = withStandardDevices(p.config.screens);
+    if (!changed) return p;
+    try {
+      await api.saveFile(p.dir, 'screens.json', screens);
+    } catch {
+      /* keep going — show the scaffold even if it couldn't be persisted */
+    }
+    const next = structuredClone(p);
+    next.config.screens = screens;
+    next.platforms = recomputePlatforms(next);
+    return next;
   }, []);
+
+  const openProject = React.useCallback(
+    async (dir: string): Promise<boolean> => {
+      try {
+        const p = await ensureStandardDevices(await api.project(dir));
+        setProject(p);
+        setReloadKey(k => k + 1);
+        setLang(p.storeLanguages.includes('en') ? 'en' : p.storeLanguages[0] || 'en');
+        setTab('overview');
+        setPicking(false); // close the picker modal once a project loads
+        return true;
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Failed to open project');
+        return false;
+      }
+    },
+    [toast, ensureStandardDevices],
+  );
 
   const reload = React.useCallback(async () => {
     if (!project) return;
-    setProject(await api.project(project.dir));
-  }, [project]);
+    setProject(await ensureStandardDevices(await api.project(project.dir)));
+    setReloadKey(k => k + 1);
+  }, [project, ensureStandardDevices]);
 
   const patch = React.useCallback((updater: (p: Project) => void) => {
     setProject(prev => {
@@ -156,7 +195,7 @@ function Root() {
     );
   }
 
-  const ctx: AppCtxValue = { project, reload, patch, lang, setLang, storeTab, setStoreTab, runScript: startRun };
+  const ctx: AppCtxValue = { project, reload, patch, lang, setLang, storeTab, setStoreTab, runScript: startRun, reloadKey };
   const goto = (id: string) => {
     setTab(id);
     setMobileView('content');
@@ -216,24 +255,31 @@ function Topbar({ projectDir, onChange }: { projectDir?: string; onChange: () =>
 function ProjectModal({ onPick, onClose }: { onPick: (dir: string) => void; onClose: () => void }) {
   const [recent, setRecent] = React.useState<RecentEntry[]>([]);
   const [picking, setPicking] = React.useState(false);
-  const [warn, setWarn] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
+  // Load recents; a failure here means the backend isn't reachable — say so
+  // instead of showing an empty list that looks like "no recent projects".
   React.useEffect(() => {
-    api.recent().then(r => setRecent(r.recent));
+    api
+      .recent()
+      .then(r => setRecent(r.recent))
+      .catch(e => setError(e instanceof Error ? e.message : 'Could not load recent projects'));
   }, []);
 
   const browse = React.useCallback(async () => {
-    setWarn(null);
+    setError(null);
     setPicking(true);
     try {
       // Seed the dialog near the most recent project, if any.
       const res = await api.pick(recent[0]?.dir);
       if (!res.path) return; // user cancelled
       if (!res.hasAppStore) {
-        setWarn(`${res.path} has no app_store/ folder.`);
+        setError(`${res.path} has no app_store/ folder.`);
         return;
       }
       onPick(res.path);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not open the file picker');
     } finally {
       setPicking(false);
     }
@@ -248,13 +294,27 @@ function ProjectModal({ onPick, onClose }: { onPick: (dir: string) => void; onCl
             <>
               <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Recent</div>
               {recent.map(r => (
-                <div key={r.dir} className="flex items-center px-2.5 py-2 rounded-md hover:bg-muted cursor-pointer" onClick={() => onPick(r.dir)}>
+                <div
+                  key={r.dir}
+                  className={cn(
+                    'flex items-center px-2.5 py-2 rounded-md',
+                    r.exists ? 'hover:bg-muted cursor-pointer' : 'cursor-not-allowed',
+                  )}
+                  onClick={() => r.exists && onPick(r.dir)}
+                >
                   <span className={cn('font-mono text-sm', !r.exists && 'text-muted-foreground')}>{(r.exists ? '📦 ' : '⚠️ ') + r.dir}</span>
                 </div>
               ))}
             </>
           )}
-          {warn && <div className="mt-3 text-sm text-destructive">{warn}</div>}
+          {recent.length === 0 && !error && (
+            <div className="text-sm text-muted-foreground py-1">No recent projects yet — use Browse… to pick one.</div>
+          )}
+          {error && (
+            <div className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </div>
+          )}
         </div>
         <div className="px-5 py-3.5 border-t border-border flex gap-2.5 justify-end">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -266,3 +326,4 @@ function ProjectModal({ onPick, onClose }: { onPick: (dir: string) => void; onCl
     </div>
   );
 }
+

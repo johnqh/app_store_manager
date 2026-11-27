@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- App Store Manager — package box on the @sudobility/design brand blue -->
+  <rect width="32" height="32" rx="7" fill="#2563EB"/>
+  <!-- isometric box: top face light, side faces shaded for depth -->
+  <g stroke="#2563EB" stroke-width="0.9" stroke-linejoin="round">
+    <polygon points="16,5 26.5,10.5 16,16 5.5,10.5" fill="#ffffff"/>
+    <polygon points="5.5,10.5 16,16 16,27.5 5.5,22" fill="#dbe3f4"/>
+    <polygon points="26.5,10.5 16,16 16,27.5 26.5,22" fill="#b9c7ea"/>
+  </g>
+</svg>

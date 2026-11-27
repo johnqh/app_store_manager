@@ -36,7 +36,7 @@ export function Overview({ goto }: { goto: (tab: string) => void }) {
   async function toggleTarget(os: OS, on: boolean) {
     const targets = new Set(P.settings.targets);
     on ? targets.add(os) : targets.delete(os);
-    const next = { targets: [...targets] as OS[] };
+    const next = { ...P.settings, targets: [...targets] as OS[] };
     patch(p => {
       p.settings = next;
     });
